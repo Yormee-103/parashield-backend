@@ -234,6 +234,49 @@ describe('ClaimsService', () => {
       expect(result).toBe('Rejected');
     });
 
+    it('should return Rejected and log an error when the policy product is not found in active products', async () => {
+      mockPrismaService.policy.findUnique.mockResolvedValue(ACTIVE_POLICY);
+      mockPrismaService.claim.create.mockResolvedValue({ id: 'claim-1', status: 'PROCESSING' });
+      mockOracleService.getLatestReading.mockResolvedValue({
+        key:        ACTIVE_POLICY.oracleKey,
+        value:      BigInt(200_000_000),
+        confidence: 90,
+      });
+      // Return products that do NOT include the policy's productId
+      mockPolicyService.getActiveProducts.mockResolvedValue([
+        { ...MOCK_PRODUCT, id: 'different-product-id' },
+      ]);
+      mockPrismaService.claim.update.mockResolvedValue({});
+
+      const result = await service.autoProcess(POLICY_ID);
+
+      expect(result).toBe('Rejected');
+      expect(mockPrismaService.claim.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'claim-1' },
+          data:  expect.objectContaining({ status: 'REJECTED' }),
+        }),
+      );
+    });
+
+    it('should NOT fall back to hardcoded threshold 50 when product is missing', async () => {
+      mockPrismaService.policy.findUnique.mockResolvedValue(ACTIVE_POLICY);
+      mockPrismaService.claim.create.mockResolvedValue({ id: 'claim-1', status: 'PROCESSING' });
+      mockOracleService.getLatestReading.mockResolvedValue({
+        key:        ACTIVE_POLICY.oracleKey,
+        value:      BigInt(200_000_000), // below 50 mm — would trigger under the old hardcoded fallback
+        confidence: 90,
+      });
+      mockPolicyService.getActiveProducts.mockResolvedValue([]); // no products at all
+      mockPrismaService.claim.update.mockResolvedValue({});
+
+      const result = await service.autoProcess(POLICY_ID);
+
+      // Must reject rather than proceed with a hardcoded threshold and trigger a payout
+      expect(result).toBe('Rejected');
+      expect(mockStellarService.invokeContract).not.toHaveBeenCalled();
+    });
+
     it('should return Rejected when oracle value is above the LessThan threshold', async () => {
       mockPrismaService.policy.findUnique.mockResolvedValue(ACTIVE_POLICY);
       mockPrismaService.claim.create.mockResolvedValue({ id: 'claim-1', status: 'PROCESSING' });

@@ -82,10 +82,22 @@ export class ClaimsService {
     }
 
     // Evaluate trigger condition against product definition
-    const products   = await this.policyService.getActiveProducts();
-    const product    = products.find((p) => p.id === policy.productId);
-    const threshold  = BigInt(Math.round(parseFloat(product?.threshold ?? '50') * 1e7));
-    const comparison = product?.comparison ?? 'LessThan';
+    const products = await this.policyService.getActiveProducts();
+    const product  = products.find((p) => p.id === policy.productId);
+
+    if (!product) {
+      this.logger.error(
+        `Product ${policy.productId} not found for policy ${policy.id} — cannot evaluate trigger, rejecting claim ${claim.id}`,
+      );
+      await this.prisma.claim.update({
+        where: { id: claim.id },
+        data:  { status: 'REJECTED', processedAt: new Date() },
+      });
+      return 'Rejected';
+    }
+
+    const threshold  = BigInt(Math.round(parseFloat(product.threshold) * 1e7));
+    const comparison = product.comparison;
 
     const triggerMet = comparison === 'LessThan'
       ? reading.value < threshold
