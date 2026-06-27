@@ -270,5 +270,51 @@ describe('ClaimsService', () => {
         expect.any(Array),
       );
     });
+
+    it('should set payoutAmount to the requested coverage and actualPayoutAmount to null on PAID', async () => {
+      mockPrismaService.policy.findUnique.mockResolvedValue(ACTIVE_POLICY);
+      mockPrismaService.claim.create.mockResolvedValue({ id: 'claim-1', status: 'PROCESSING' });
+      mockOracleService.getLatestReading.mockResolvedValue({
+        key:        ACTIVE_POLICY.oracleKey,
+        value:      BigInt(200_000_000),
+        confidence: 90,
+      });
+      mockPolicyService.getActiveProducts.mockResolvedValue([MOCK_PRODUCT]);
+      mockStellarService.invokeContract.mockResolvedValue('tx-hash-abc');
+      mockPrismaService.claim.update.mockResolvedValue({});
+      mockPrismaService.policy.update.mockResolvedValue({});
+
+      await service.autoProcess(POLICY_ID);
+
+      expect(mockPrismaService.claim.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            status:             'PAID',
+            payoutAmount:       ACTIVE_POLICY.coverageXlm,
+            actualPayoutAmount: null,
+          }),
+        }),
+      );
+    });
+
+    it('should expose actualPayoutAmount in getClaim summary', async () => {
+      mockPrismaService.claim.findUnique.mockResolvedValue({
+        id:                 'claim-1',
+        policyId:           POLICY_ID,
+        claimant:           CLAIMANT,
+        coverageAmount:     { toString: () => '100' },
+        payoutAmount:       { toString: () => '100' },
+        actualPayoutAmount: null,
+        triggerMet:         true,
+        status:             'PAID',
+        submittedAt:        new Date(0),
+        processedAt:        new Date(0),
+      });
+
+      const summary = await service.getClaim('claim-1');
+      expect(summary).not.toBeNull();
+      expect(summary!.actualPayoutAmount).toBeNull();
+      expect(summary!.payoutAmount).toBe('100');
+    });
   });
 });

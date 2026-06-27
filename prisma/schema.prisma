@@ -48,9 +48,10 @@ model Claim {
   policyId       String
   policy         Policy     @relation(fields: [policyId], references: [id])
   claimant       String
-  coverageAmount Decimal    @db.Decimal(20, 7)
-  payoutAmount   Decimal?   @db.Decimal(20, 7)
-  triggerMet     Boolean    @default(false)
+  coverageAmount      Decimal    @db.Decimal(20, 7)
+  payoutAmount        Decimal?   @db.Decimal(20, 7)
+  actualPayoutAmount  Decimal?   @db.Decimal(20, 7)
+  triggerMet          Boolean    @default(false)
   status         ClaimStatus @default(PENDING)
   txHash         String?
   submittedAt    DateTime   @default(now())

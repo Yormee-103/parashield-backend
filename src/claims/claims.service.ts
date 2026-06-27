@@ -10,15 +10,16 @@ import { transition } from '../policy/policy-status.machine';
 export type ClaimResult = 'Paid' | 'Rejected' | 'Expired' | 'AlreadyClaimed' | 'PolicyNotActive';
 
 export interface ClaimSummary {
-  id:             string;
-  policyId:       string;
-  claimant:       string;
-  coverageAmount: string;
-  payoutAmount:   string | null;
-  triggerMet:     boolean;
-  status:         string;
-  submittedAt:    number;
-  processedAt:    number | null;
+  id:                  string;
+  policyId:            string;
+  claimant:            string;
+  coverageAmount:      string;
+  payoutAmount:        string | null;
+  actualPayoutAmount:  string | null;
+  triggerMet:          boolean;
+  status:              string;
+  submittedAt:         number;
+  processedAt:         number | null;
 }
 
 /**
@@ -125,7 +126,18 @@ export class ClaimsService {
 
     await this.prisma.claim.update({
       where: { id: claim.id },
-      data:  { status: 'PAID', triggerMet: true, processedAt: new Date(), txHash: txHash ?? null, payoutAmount: policy.coverageXlm },
+      data:  {
+        status:     'PAID',
+        triggerMet: true,
+        processedAt: new Date(),
+        txHash:     txHash ?? null,
+        // payoutAmount records the requested coverage from the policy, not the confirmed
+        // on-chain transfer. The contract may pay a partial amount (pool shortfall,
+        // deductibles). actualPayoutAmount will be populated by the ledger event
+        // processor once the transaction is confirmed and the return value is decoded.
+        payoutAmount:       policy.coverageXlm,
+        actualPayoutAmount: null,
+      },
     });
 
     await this.prisma.policy.update({
@@ -191,15 +203,16 @@ export class ClaimsService {
     ]);
 
     const summaries = claims.map((claim) => ({
-      id:             claim.id,
-      policyId:       claim.policyId,
-      claimant:       claim.claimant,
-      coverageAmount: claim.coverageAmount.toString(),
-      payoutAmount:   claim.payoutAmount?.toString() ?? null,
-      triggerMet:     claim.triggerMet,
-      status:         claim.status,
-      submittedAt:    Math.floor(claim.submittedAt.getTime() / 1000),
-      processedAt:    claim.processedAt
+      id:                 claim.id,
+      policyId:           claim.policyId,
+      claimant:           claim.claimant,
+      coverageAmount:     claim.coverageAmount.toString(),
+      payoutAmount:       claim.payoutAmount?.toString() ?? null,
+      actualPayoutAmount: claim.actualPayoutAmount?.toString() ?? null,
+      triggerMet:         claim.triggerMet,
+      status:             claim.status,
+      submittedAt:        Math.floor(claim.submittedAt.getTime() / 1000),
+      processedAt:        claim.processedAt
         ? Math.floor(claim.processedAt.getTime() / 1000)
         : null,
     }));
@@ -216,15 +229,16 @@ export class ClaimsService {
     if (!claim) return null;
 
     return {
-      id:             claim.id,
-      policyId:       claim.policyId,
-      claimant:       claim.claimant,
-      coverageAmount: claim.coverageAmount.toString(),
-      payoutAmount:   claim.payoutAmount?.toString() ?? null,
-      triggerMet:     claim.triggerMet,
-      status:         claim.status,
-      submittedAt:    Math.floor(claim.submittedAt.getTime() / 1000),
-      processedAt:    claim.processedAt
+      id:                 claim.id,
+      policyId:           claim.policyId,
+      claimant:           claim.claimant,
+      coverageAmount:     claim.coverageAmount.toString(),
+      payoutAmount:       claim.payoutAmount?.toString() ?? null,
+      actualPayoutAmount: claim.actualPayoutAmount?.toString() ?? null,
+      triggerMet:         claim.triggerMet,
+      status:             claim.status,
+      submittedAt:        Math.floor(claim.submittedAt.getTime() / 1000),
+      processedAt:        claim.processedAt
         ? Math.floor(claim.processedAt.getTime() / 1000)
         : null,
     };
