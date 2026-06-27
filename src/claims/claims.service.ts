@@ -1,4 +1,4 @@
-import { Injectable, Logger, ConflictException, NotFoundException, BadGatewayException } from '@nestjs/common';
+import { Injectable, Logger, ConflictException, NotFoundException, BadGatewayException, BadRequestException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { nativeToScVal } from '@stellar/stellar-sdk';
 import { StellarService } from '../stellar/stellar.service';
@@ -7,7 +7,7 @@ import { PolicyService } from '../policy/policy.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { transition } from '../policy/policy-status.machine';
 
-export type ClaimResult = 'Paid' | 'Rejected' | 'Expired' | 'AlreadyClaimed' | 'PolicyNotActive';
+export type ClaimResult = 'Paid' | 'Rejected' | 'Expired' | 'AlreadyClaimed' | 'PolicyNotActive' | 'PayoutFailed';
 
 export interface ClaimSummary {
   id:             string;
@@ -120,12 +120,17 @@ export class ClaimsService {
       );
       this.logger.log(`Soroban payout initiated: txHash=${txHash} claimId=${claim.id}`);
     } catch (err) {
-      this.logger.error(`Soroban payout failed for claim ${claim.id}`, err);
+      this.logger.error(`Soroban payout failed for claim ${claim.id}: ${(err as Error).message}`, err);
+      await this.prisma.claim.update({
+        where: { id: claim.id },
+        data:  { status: 'PAYOUT_FAILED', triggerMet: true, processedAt: new Date() },
+      });
+      return 'PayoutFailed';
     }
 
     await this.prisma.claim.update({
       where: { id: claim.id },
-      data:  { status: 'PAID', triggerMet: true, processedAt: new Date(), txHash: txHash ?? null, payoutAmount: policy.coverageXlm },
+      data:  { status: 'PAID', triggerMet: true, processedAt: new Date(), txHash, payoutAmount: policy.coverageXlm },
     });
 
     await this.prisma.policy.update({
@@ -228,5 +233,57 @@ export class ClaimsService {
         ? Math.floor(claim.processedAt.getTime() / 1000)
         : null,
     };
+  }
+
+  /** Retry a payout for a claim in PAYOUT_FAILED status. */
+  async retryPayout(claimId: string): Promise<ClaimResult> {
+    this.logger.log(`retry_payout: claimId=${claimId}`);
+
+    const claim = await this.prisma.claim.findUnique({ where: { id: claimId } });
+    if (!claim) {
+      throw new NotFoundException(`Claim ${claimId} not found`);
+    }
+    if (claim.status !== 'PAYOUT_FAILED') {
+      throw new BadRequestException(
+        `Claim ${claimId} is not in PAYOUT_FAILED status (current: ${claim.status})`,
+      );
+    }
+
+    const policy = await this.prisma.policy.findUnique({ where: { id: claim.policyId } });
+    if (!policy) {
+      throw new NotFoundException(`Policy ${claim.policyId} not found`);
+    }
+
+    const contractId = this.config.get<string>('CLAIMS_PROCESSOR_CONTRACT') ?? '';
+    if (!contractId || !/^C[A-Z2-7]{55}$/.test(contractId)) {
+      throw new BadGatewayException(
+        'CLAIMS_PROCESSOR_CONTRACT not configured or invalid format.',
+      );
+    }
+
+    let txHash: string;
+    try {
+      txHash = await this.stellar.invokeContract(
+        contractId,
+        'process_claim',
+        [nativeToScVal(claim.policyId, { type: 'string' })],
+      );
+      this.logger.log(`Soroban payout retry succeeded: txHash=${txHash} claimId=${claim.id}`);
+    } catch (err) {
+      this.logger.error(`Soroban payout retry failed for claim ${claim.id}: ${(err as Error).message}`, err);
+      return 'PayoutFailed';
+    }
+
+    await this.prisma.claim.update({
+      where: { id: claim.id },
+      data:  { status: 'PAID', processedAt: new Date(), txHash, payoutAmount: policy.coverageXlm },
+    });
+
+    await this.prisma.policy.update({
+      where: { id: policy.id },
+      data:  { status: transition(policy.status, 'CLAIMED') as any },
+    });
+
+    return 'Paid';
   }
 }

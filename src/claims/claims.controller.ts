@@ -75,6 +75,21 @@ export class ClaimsController {
     return { success: true, data: { result } };
   }
 
+  /** POST /api/v1/claims/:id/retry-payout — operator retries a PAYOUT_FAILED claim */
+  @Post(':id/retry-payout')
+  @UseGuards(OperatorAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Retry Soroban payout for a PAYOUT_FAILED claim (operator only)' })
+  @ApiParam({ name: 'id', description: 'Claim UUID' })
+  @ApiResponse({ status: 201, description: 'Payout retry result' })
+  @ApiResponse({ status: 400, description: 'Claim is not in PAYOUT_FAILED status' })
+  @ApiResponse({ status: 401, description: 'Operator API key or admin bearer token required' })
+  @ApiResponse({ status: 404, description: 'Claim not found' })
+  async retryPayout(@Param('id') id: string) {
+    const result = await this.claims.retryPayout(id);
+    return { success: true, data: { result } };
+  }
+
   /** GET /api/v1/claims/:id — get claim status by ID (owner only) */
   @Get(':id')
   @UseGuards(JwtAuthGuard)

@@ -1,5 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ClaimsService } from './claims.service';
 import { StellarService } from '../stellar/stellar.service';
@@ -269,6 +269,119 @@ describe('ClaimsService', () => {
         'process_claim',
         expect.any(Array),
       );
+    });
+
+    it('should return PayoutFailed and set claim status to PAYOUT_FAILED when invokeContract throws', async () => {
+      mockPrismaService.policy.findUnique.mockResolvedValue(ACTIVE_POLICY);
+      mockPrismaService.claim.create.mockResolvedValue({ id: 'claim-1', status: 'PROCESSING' });
+      mockOracleService.getLatestReading.mockResolvedValue({
+        key:        ACTIVE_POLICY.oracleKey,
+        value:      BigInt(200_000_000), // trigger MET
+        confidence: 90,
+      });
+      mockPolicyService.getActiveProducts.mockResolvedValue([MOCK_PRODUCT]);
+      mockStellarService.invokeContract.mockRejectedValue(new Error('Soroban RPC down'));
+      mockPrismaService.claim.update.mockResolvedValue({});
+
+      const result = await service.autoProcess(POLICY_ID);
+
+      expect(result).toBe('PayoutFailed');
+      expect(mockPrismaService.claim.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'claim-1' },
+          data:  expect.objectContaining({ status: 'PAYOUT_FAILED', triggerMet: true }),
+        }),
+      );
+    });
+
+    it('should NOT set claim to PAID when invokeContract throws', async () => {
+      mockPrismaService.policy.findUnique.mockResolvedValue(ACTIVE_POLICY);
+      mockPrismaService.claim.create.mockResolvedValue({ id: 'claim-1', status: 'PROCESSING' });
+      mockOracleService.getLatestReading.mockResolvedValue({
+        key:        ACTIVE_POLICY.oracleKey,
+        value:      BigInt(200_000_000),
+        confidence: 90,
+      });
+      mockPolicyService.getActiveProducts.mockResolvedValue([MOCK_PRODUCT]);
+      mockStellarService.invokeContract.mockRejectedValue(new Error('Contract not deployed'));
+      mockPrismaService.claim.update.mockResolvedValue({});
+
+      await service.autoProcess(POLICY_ID);
+
+      const updateCalls = mockPrismaService.claim.update.mock.calls;
+      const paidCall = updateCalls.find(
+        (call: any[]) => call[0]?.data?.status === 'PAID',
+      );
+      expect(paidCall).toBeUndefined();
+    });
+
+    it('should NOT update policy status to CLAIMED when invokeContract throws', async () => {
+      mockPrismaService.policy.findUnique.mockResolvedValue(ACTIVE_POLICY);
+      mockPrismaService.claim.create.mockResolvedValue({ id: 'claim-1', status: 'PROCESSING' });
+      mockOracleService.getLatestReading.mockResolvedValue({
+        key:        ACTIVE_POLICY.oracleKey,
+        value:      BigInt(200_000_000),
+        confidence: 90,
+      });
+      mockPolicyService.getActiveProducts.mockResolvedValue([MOCK_PRODUCT]);
+      mockStellarService.invokeContract.mockRejectedValue(new Error('RPC timeout'));
+      mockPrismaService.claim.update.mockResolvedValue({});
+
+      await service.autoProcess(POLICY_ID);
+
+      expect(mockPrismaService.policy.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('retryPayout', () => {
+    const PAYOUT_FAILED_CLAIM = {
+      id:       'claim-failed-1',
+      policyId: POLICY_ID,
+      claimant: CLAIMANT,
+      status:   'PAYOUT_FAILED',
+    };
+
+    it('should throw NotFoundException when claim does not exist', async () => {
+      mockPrismaService.claim.findUnique.mockResolvedValue(null);
+
+      await expect(service.retryPayout('nonexistent-claim')).rejects.toThrow(NotFoundException);
+    });
+
+    it('should throw BadRequestException when claim is not in PAYOUT_FAILED status', async () => {
+      mockPrismaService.claim.findUnique.mockResolvedValue({ ...PAYOUT_FAILED_CLAIM, status: 'PAID' });
+
+      await expect(service.retryPayout('claim-failed-1')).rejects.toThrow(BadRequestException);
+    });
+
+    it('should return Paid and update claim to PAID on successful retry', async () => {
+      mockPrismaService.claim.findUnique.mockResolvedValue(PAYOUT_FAILED_CLAIM);
+      mockPrismaService.policy.findUnique.mockResolvedValue(ACTIVE_POLICY);
+      mockStellarService.invokeContract.mockResolvedValue('retry-tx-hash');
+      mockPrismaService.claim.update.mockResolvedValue({});
+      mockPrismaService.policy.update.mockResolvedValue({});
+
+      const result = await service.retryPayout('claim-failed-1');
+
+      expect(result).toBe('Paid');
+      expect(mockPrismaService.claim.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'claim-failed-1' },
+          data:  expect.objectContaining({ status: 'PAID', txHash: 'retry-tx-hash' }),
+        }),
+      );
+    });
+
+    it('should return PayoutFailed when retry invokeContract also throws', async () => {
+      mockPrismaService.claim.findUnique.mockResolvedValue(PAYOUT_FAILED_CLAIM);
+      mockPrismaService.policy.findUnique.mockResolvedValue(ACTIVE_POLICY);
+      mockStellarService.invokeContract.mockRejectedValue(new Error('Still down'));
+
+      const result = await service.retryPayout('claim-failed-1');
+
+      expect(result).toBe('PayoutFailed');
+      const updateCalls = mockPrismaService.claim.update.mock.calls;
+      const paidCall = updateCalls.find((call: any[]) => call[0]?.data?.status === 'PAID');
+      expect(paidCall).toBeUndefined();
     });
   });
 });
